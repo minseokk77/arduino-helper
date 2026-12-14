@@ -9,7 +9,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as https from 'https';
 import { checkCliInstalled } from './arduino-cli';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 
 // 다운로드할 arduino-cli 버전 고정 (안정성 확보)
 const CLI_VERSION = '0.35.3';
@@ -28,7 +28,7 @@ function getSystemMapping(): OsMapping {
     const platform = process.platform;
     const arch = process.arch;
 
-    let urlOs = '';
+    let urlOs: string;
     let ext = 'tar.gz';
     let executableName = 'arduino-cli';
 
@@ -44,7 +44,7 @@ function getSystemMapping(): OsMapping {
         throw new Error(`Unsupported platform: ${platform}`);
     }
 
-    let urlArch = '';
+    let urlArch: string;
     if (arch === 'x64') {
         urlArch = '64bit';
     } else if (arch === 'ia32') {
@@ -63,7 +63,17 @@ function getSystemMapping(): OsMapping {
 /**
  * URL에서 파일을 다운로드하여 지정된 경로에 저장합니다.
  */
-function downloadFile(url: string, destPath: string, onProgress: (percent: number) => void): Promise<void> {
+function downloadFile(
+    url: string,
+    destPath: string,
+    onProgress: (percent: number) => void,
+    redirectCount = 0
+): Promise<void> {
+    const MAX_REDIRECTS = 5;
+    if (redirectCount > MAX_REDIRECTS) {
+        return Promise.reject(new Error('Too many redirects while downloading Arduino CLI'));
+    }
+
     return new Promise((resolve, reject) => {
         const file = fs.createWriteStream(destPath);
         let receivedBytes = 0;
@@ -72,16 +82,22 @@ function downloadFile(url: string, destPath: string, onProgress: (percent: numbe
             if (response.statusCode === 301 || response.statusCode === 302) {
                 // Redirect 처리
                 if (response.headers.location) {
-                    file.close();
-                    downloadFile(response.headers.location, destPath, onProgress)
-                        .then(resolve)
-                        .catch(reject);
+                    response.resume();
+                    file.close(() => {
+                        downloadFile(response.headers.location!, destPath, onProgress, redirectCount + 1)
+                            .then(resolve)
+                            .catch(reject);
+                    });
                     return;
                 }
             }
 
             if (response.statusCode !== 200) {
-                reject(new Error(`Failed to download: status code ${response.statusCode}`));
+                response.resume();
+                file.close(() => {
+                    fs.unlink(destPath, () => { });
+                    reject(new Error(`Failed to download: status code ${response.statusCode}`));
+                });
                 return;
             }
 
@@ -98,12 +114,13 @@ function downloadFile(url: string, destPath: string, onProgress: (percent: numbe
             response.pipe(file);
 
             file.on('finish', () => {
-                file.close();
-                resolve();
+                file.close(() => resolve());
             });
         }).on('error', (err) => {
-            fs.unlink(destPath, () => { }); // 에러 발생 시 부분 파일 삭제
-            reject(err);
+            file.close(() => {
+                fs.unlink(destPath, () => { }); // 에러 발생 시 부분 파일 삭제
+                reject(err);
+            });
         });
     });
 }
@@ -113,16 +130,12 @@ function downloadFile(url: string, destPath: string, onProgress: (percent: numbe
  */
 function extractArchive(archivePath: string, destDir: string, isZip: boolean): Promise<void> {
     return new Promise((resolve, reject) => {
-        let command = '';
-        if (isZip && process.platform === 'win32') {
-            // Windows PowerShell 방식 압축 해제
-            command = `powershell -Command "Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force"`;
-        } else {
-            // Linux / macOS tar 명령어
-            command = `tar -xzf "${archivePath}" -C "${destDir}"`;
-        }
+        const file = isZip && process.platform === 'win32' ? 'powershell' : 'tar';
+        const args = isZip && process.platform === 'win32'
+            ? ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force', archivePath, destDir]
+            : ['-xzf', archivePath, '-C', destDir];
 
-        exec(command, (error, stdout, stderr) => {
+        execFile(file, args, { windowsHide: true }, (error, _stdout, stderr) => {
             if (error) {
                 reject(new Error(`Extraction failed: ${stderr || error.message}`));
                 return;

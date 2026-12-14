@@ -202,7 +202,7 @@ export async function installLibrary(): Promise<void> {
                         'lib',
                         'install',
                         libName,
-                    ]);
+                    ], { timeout: 300_000 });
 
                     if (installResult.exitCode === 0) {
                         vscode.window.showInformationMessage(
@@ -317,7 +317,7 @@ export async function installCore(): Promise<void> {
                     'core',
                     'install',
                     selected.description,
-                ]);
+                ], { timeout: 300_000 });
 
                 if (installResult.exitCode === 0) {
                     vscode.window.showInformationMessage(

@@ -5,8 +5,6 @@
  * 워크스페이스별 보드/포트 상태를 관리합니다.
  */
 import * as vscode from 'vscode';
-import * as path from 'path';
-import * as fs from 'fs';
 
 /** 확장의 전체 설정 구조 */
 export interface ArduinoConfig {
@@ -73,6 +71,10 @@ export function getBoardState(): { fqbn: string | undefined; port: string | unde
     };
 }
 
+/** 런타임 상태 변경 알림 이벤트 */
+const stateChangeEmitter = new vscode.EventEmitter<ArduinoState>();
+export const onDidChangeState: vscode.Event<ArduinoState> = stateChangeEmitter.event;
+
 /**
  * 런타임 상태를 업데이트합니다.
  * @param updates 변경할 필드들
@@ -80,6 +82,7 @@ export function getBoardState(): { fqbn: string | undefined; port: string | unde
 export function updateState(updates: Partial<ArduinoState>): void {
     Object.assign(state, updates);
     saveWorkspaceState();
+    stateChangeEmitter.fire({ ...state });
 }
 
 let extensionContext: vscode.ExtensionContext | undefined;
@@ -90,6 +93,7 @@ let extensionContext: vscode.ExtensionContext | undefined;
  */
 export function initWorkspaceState(context: vscode.ExtensionContext): void {
     extensionContext = context;
+    context.subscriptions.push(stateChangeEmitter);
     const savedState = context.workspaceState.get<Partial<ArduinoState>>('arduinoHelperState');
     if (savedState) {
         Object.assign(state, savedState);

@@ -4,14 +4,22 @@ import { onDidCompile, getLastCompileMemory } from './compiler';
 
 export class ArduinoSidebarProvider implements vscode.WebviewViewProvider {
     private _view?: vscode.WebviewView;
+    private _viewDisposables: vscode.Disposable[] = [];
 
     constructor(private readonly _context: vscode.ExtensionContext) {}
 
+    private _disposeViewListeners(): void {
+        while (this._viewDisposables.length > 0) {
+            this._viewDisposables.pop()?.dispose();
+        }
+    }
+
     public resolveWebviewView(
         webviewView: vscode.WebviewView,
-        webviewContext: vscode.WebviewViewResolveContext,
+        _webviewContext: vscode.WebviewViewResolveContext,
         _token: vscode.CancellationToken
     ) {
+        this._disposeViewListeners();
         this._view = webviewView;
 
         webviewView.webview.options = {
@@ -22,22 +30,24 @@ export class ArduinoSidebarProvider implements vscode.WebviewViewProvider {
         webviewView.webview.html = this._getHtmlForWebview(webviewView.webview);
 
         // Handle messages from the webview
-        webviewView.webview.onDidReceiveMessage(message => {
-            switch (message.command) {
-                case 'execute':
-                    vscode.commands.executeCommand(message.id);
-                    break;
-                case 'refreshState':
-                    this.updateState();
-                    break;
-            }
-        });
+        this._viewDisposables.push(
+            webviewView.webview.onDidReceiveMessage(message => {
+                switch (message.command) {
+                    case 'execute':
+                        vscode.commands.executeCommand(message.id);
+                        break;
+                    case 'refreshState':
+                        this.updateState();
+                        break;
+                }
+            })
+        );
 
         // Initialize state
         this.updateState();
 
         // Listen for compile memory statistics
-        this._context.subscriptions.push(
+        this._viewDisposables.push(
             onDidCompile.event(mem => {
                 if (this._view) {
                     this._view.webview.postMessage({
@@ -45,6 +55,13 @@ export class ArduinoSidebarProvider implements vscode.WebviewViewProvider {
                         memory: mem
                     });
                 }
+            })
+        );
+
+        this._viewDisposables.push(
+            webviewView.onDidDispose(() => {
+                this._disposeViewListeners();
+                this._view = undefined;
             })
         );
     }
@@ -311,7 +328,7 @@ export class ArduinoSidebarProvider implements vscode.WebviewViewProvider {
 </head>
 <body>
     <div class="status-card">
-        <div class="status-row" style="cursor: pointer;" onclick="execute('arduino.selectBoardAndPort')">
+        <div class="status-row" style="cursor: pointer;" onclick="execute('arduino.selectBoard')">
             <span class="status-label">${lblCurrentBoard}</span>
             <div class="status-value">
                 <div class="status-indicator" id="boardIndicator"></div>

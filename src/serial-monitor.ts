@@ -15,6 +15,9 @@ let monitorProcess: ChildProcess | undefined;
 
 /** 내보내기용 시리얼 로그 버퍼 (최대 5000 청크 유지) */
 export const serialLogBuffer: string[] = [];
+const MAX_LOG_CHUNKS = 5000;
+const LOG_TRIM_BATCH = 500;
+let closeTerminalDisposable: vscode.Disposable | undefined;
 
 
 /**
@@ -31,7 +34,7 @@ export async function openSerialMonitor(): Promise<void> {
             vscode.l10n.t('Select Port')
         );
         if (action === vscode.l10n.t('Select Port')) {
-            await vscode.commands.executeCommand('arduino.selectPort');
+            await vscode.commands.executeCommand('arduino.selectBoard');
         }
         return;
     }
@@ -81,14 +84,18 @@ export async function openSerialMonitor(): Promise<void> {
 
     monitorTerminal.show();
 
-    // 터미널이 닫히면 정리
-    vscode.window.onDidCloseTerminal((terminal) => {
-        if (terminal === monitorTerminal) {
+    // 기존 터미널 닫힘 리스너 정리 후 단일 등록 (메모리 누수 방지)
+    closeTerminalDisposable?.dispose();
+    const currentTerminal = monitorTerminal;
+    closeTerminalDisposable = vscode.window.onDidCloseTerminal((terminal) => {
+        if (terminal === currentTerminal) {
             monitorTerminal = undefined;
             if (monitorProcess) {
                 monitorProcess.kill();
                 monitorProcess = undefined;
             }
+            closeTerminalDisposable?.dispose();
+            closeTerminalDisposable = undefined;
         }
     });
 }
@@ -97,6 +104,8 @@ export async function openSerialMonitor(): Promise<void> {
  * 시리얼 모니터를 강제 종료합니다.
  */
 export function closeSerialMonitor(): void {
+    closeTerminalDisposable?.dispose();
+    closeTerminalDisposable = undefined;
     if (monitorProcess) {
         monitorProcess.kill();
         monitorProcess = undefined;
@@ -160,13 +169,30 @@ class SerialMonitorPty implements vscode.Pseudoterminal {
     private writeEmitter = new vscode.EventEmitter<string>();
     private closeEmitter = new vscode.EventEmitter<number>();
     private isNewLine = true;
+    private useHex = false;
+    private useTimestamps = false;
+    private configListener: vscode.Disposable | undefined;
 
     onDidWrite: vscode.Event<string> = this.writeEmitter.event;
     onDidClose?: vscode.Event<number> = this.closeEmitter.event;
 
-    constructor(private cliPath: string, private args: string[], private port: string) { }
+    constructor(private cliPath: string, private args: string[], private port: string) {
+        this.refreshDisplaySettings();
+    }
 
-    open(initialDimensions: vscode.TerminalDimensions | undefined): void {
+    private refreshDisplaySettings(): void {
+        const vscodeConfig = vscode.workspace.getConfiguration('arduino');
+        this.useHex = vscodeConfig.get<boolean>('serialHexView', false);
+        this.useTimestamps = vscodeConfig.get<boolean>('serialTimestamps', false);
+    }
+
+    open(_initialDimensions: vscode.TerminalDimensions | undefined): void {
+        this.configListener = vscode.workspace.onDidChangeConfiguration((e) => {
+            if (e.affectsConfiguration('arduino.serialHexView') || e.affectsConfiguration('arduino.serialTimestamps')) {
+                this.refreshDisplaySettings();
+            }
+        });
+
         this.writeEmitter.fire(`\x1b[32m[Arduino Helper] Connecting to ${this.port}...\x1b[0m\r\n`);
 
         monitorProcess = spawn(this.cliPath, this.args, {
@@ -175,49 +201,46 @@ class SerialMonitorPty implements vscode.Pseudoterminal {
         });
 
         monitorProcess.stdout?.on('data', (data: Buffer) => {
-            const vscodeConfig = vscode.workspace.getConfiguration('arduino');
-            const useHex = vscodeConfig.get<boolean>('serialHexView', false);
-            const useTimestamps = vscodeConfig.get<boolean>('serialTimestamps', false);
-
             let outputStr = '';
+            let rawText: string | undefined;
 
-            if (useHex) {
+            if (this.useHex) {
                 // Hex 뷰: 0A 1F 2B 형식
                 outputStr = Array.from(data).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ') + ' ';
             } else {
-                const str = data.toString();
-                if (useTimestamps) {
+                rawText = data.toString();
+                if (this.useTimestamps) {
                     const now = new Date();
                     const ts = `\x1b[90m[${now.toISOString().replace('T', ' ').replace('Z', '')}]\x1b[0m `;
                     
                     // 청크 단위 데이터에서 줄바꿈 이후에만 타임스탬프가 붙도록 처리
-                    for (let i = 0; i < str.length; i++) {
+                    for (let i = 0; i < rawText.length; i++) {
                         if (this.isNewLine) {
                             outputStr += ts;
                             this.isNewLine = false;
                         }
-                        outputStr += str[i];
-                        if (str[i] === '\n') {
+                        outputStr += rawText[i];
+                        if (rawText[i] === '\n') {
                             this.isNewLine = true;
                         }
                     }
                 } else {
-                    outputStr = str;
+                    outputStr = rawText;
                 }
             }
 
-            // 저장용 버퍼에 추가 (ANSI 컬러 코드 제거)
+            // 저장용 버퍼에 추가 (ANSI 컬러 코드 제거, 분할상환 O(1) 트리밍)
             const plainText = outputStr.replace(/\x1b\[[0-9;]*m/g, '');
             serialLogBuffer.push(plainText);
-            if (serialLogBuffer.length > 5000) {
-                serialLogBuffer.shift();
+            if (serialLogBuffer.length > MAX_LOG_CHUNKS + LOG_TRIM_BATCH) {
+                serialLogBuffer.splice(0, LOG_TRIM_BATCH);
             }
 
             // 터미널에는 줄바꿈 보정을 위해 LF를 CRLF로 변경하여 출력
             this.writeEmitter.fire(outputStr.replace(/\r?\n/g, '\r\n'));
 
             // 시리얼 플로터로 데이터 브로드캐스트 (기존 문자열 그대로)
-            sendDataToPlotter(data.toString());
+            sendDataToPlotter(rawText ?? data.toString());
         });
 
         monitorProcess.stderr?.on('data', (data: Buffer) => {
@@ -225,23 +248,27 @@ class SerialMonitorPty implements vscode.Pseudoterminal {
             this.writeEmitter.fire(`\x1b[31m${str.replace(/\r?\n/g, '\r\n')}\x1b[0m`);
         });
 
-        monitorProcess.on('close', (code) => {
+        monitorProcess.on('close', (code: number | null) => {
             this.writeEmitter.fire(`\r\n\x1b[31m[Arduino Helper] Disconnected (Exit Code: ${code})\x1b[0m\r\n`);
             monitorProcess = undefined;
         });
 
-        monitorProcess.on('error', (err) => {
+        monitorProcess.on('error', (err: Error) => {
             this.writeEmitter.fire(`\r\n\x1b[31m[Error] Failed to start monitor: ${err.message}\x1b[0m\r\n`);
             monitorProcess = undefined;
         });
     }
 
     close(): void {
+        this.configListener?.dispose();
+        this.configListener = undefined;
         // 터미널 탭이 닫히면 프로세스 강제 킬
         if (monitorProcess) {
             monitorProcess.kill();
             monitorProcess = undefined;
         }
+        this.writeEmitter.dispose();
+        this.closeEmitter.dispose();
     }
 
     // 사용자가 터미널 창 안에 타이핑하는 것을 실시간으로 보드에 전송하려면

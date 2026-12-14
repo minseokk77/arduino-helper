@@ -9,6 +9,8 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { runCli } from './arduino-cli';
 import { getState } from './config';
+import { getOutputChannel } from './compiler';
+import { getSketchPath } from './utils';
 
 interface CppProperties {
     configurations: Array<{
@@ -27,7 +29,7 @@ interface CppProperties {
  * 인텔리센스 설정을 업데이트합니다 (c_cpp_properties.json 생성/수정).
  * 현재 워크스페이스 구조를 기반으로 작동합니다.
  */
-export async function updateIntelliSense(): Promise<void> {
+export async function updateIntelliSense(explicitSketchPath?: string): Promise<void> {
     const state = getState();
     if (!state.selectedFqbn) {
         return; // 보드가 선택되지 않았으면 무시
@@ -39,16 +41,30 @@ export async function updateIntelliSense(): Promise<void> {
     }
 
     const rootPath = workspaceFolders[0].uri.fsPath;
+    const sketchPath = explicitSketchPath ?? getSketchPath() ?? rootPath;
+    const expectedMainIno = path.join(sketchPath, `${path.basename(sketchPath)}.ino`);
+    if (!fs.existsSync(expectedMainIno)) {
+        // 루트 폴더가 스케치 폴더가 아닌 경우 불필요한 CLI 오류를 방지
+        return;
+    }
+
     const vscodeDir = path.join(rootPath, '.vscode');
     const propertiesFile = path.join(vscodeDir, 'c_cpp_properties.json');
 
     try {
-        // arduino-cli compile --show-properties --fqbn <fqbn>
+        // arduino-cli compile --show-properties --fqbn <fqbn> <sketchPath>
         // 보드, 코어 라이브러리 정보를 덤프합니다.
-        const result = await runCli(['compile', '--show-properties', '--fqbn', state.selectedFqbn]);
+        const result = await runCli([
+            'compile',
+            '--show-properties',
+            '--fqbn',
+            state.selectedFqbn,
+            sketchPath,
+        ]);
 
         if (result.exitCode !== 0) {
-            console.error('Failed to get properties from arduino-cli');
+            const detail = result.stderr || result.stdout || `exitCode=${result.exitCode}`;
+            getOutputChannel()?.appendLine(`[Arduino Helper] arduino-cli 프로퍼티 조회 실패: ${detail}`);
             return;
         }
 
@@ -122,8 +138,17 @@ export async function updateIntelliSense(): Promise<void> {
         const buildDefines = [
             'ARDUINO=10800', // 일반적으로 호환성 용도
             properties['build.board'] ? `ARDUINO_${properties['build.board']}` : '',
-            properties['build.arch'] ? `ARDUINO_ARCH_${properties['build.arch'].toUpperCase()}` : ''
+            properties['build.arch'] ? `ARDUINO_ARCH_${properties['build.arch'].toUpperCase()}` : '',
+            properties['build.f_cpu'] ? `F_CPU=${properties['build.f_cpu']}` : '',
         ].filter(d => Boolean(d));
+
+        // 보드 컴파일 플래그에서 C++ 표준 자동 추론 (UNO/Mega AVR: c++11, ESP32 3.x: c++20 등)
+        const cppFlags = properties['compiler.cpp.flags'] || '';
+        const detectedCppStandard = /gnu\+\+2[0ab]|c\+\+2[0ab]/i.test(cppFlags)
+            ? 'c++20'
+            : /gnu\+\+17|c\+\+17/i.test(cppFlags)
+                ? 'c++17'
+                : 'c++11';
 
         let configObj: CppProperties;
 
@@ -153,16 +178,17 @@ export async function updateIntelliSense(): Promise<void> {
         configObj.configurations[defaultIndex].includePath = Array.from(includePaths);
         configObj.configurations[defaultIndex].defines = buildDefines;
         configObj.configurations[defaultIndex].cStandard = 'c11';
-        configObj.configurations[defaultIndex].cppStandard = 'c++11';
+        configObj.configurations[defaultIndex].cppStandard = detectedCppStandard;
 
-        // 컴파일러 실행 파일 경로가 감지된 경우 설정 (빨간줄 방지에 매우 좋음)
-        if (compilerPath && properties['runtime.tools.compiler.path']) {
-            const fullCompiler = path.join(properties['runtime.tools.compiler.path'], 'bin', compilerPath);
+        // 컴파일러 실행 파일 경로 탐색 (AVR, Renesas, ESP32 등 아키텍처별 compiler.path 우선 지원)
+        const compilerBaseDir = properties['compiler.path'] ||
+            (properties['runtime.tools.compiler.path'] ? path.join(properties['runtime.tools.compiler.path'], 'bin') : '');
+        if (compilerPath && compilerBaseDir) {
+            const exeSuffix = process.platform === 'win32' && !path.extname(compilerPath) ? '.exe' : '';
+            const fullCompiler = path.join(compilerBaseDir, `${compilerPath}${exeSuffix}`);
             if (fs.existsSync(fullCompiler)) {
                 configObj.configurations[defaultIndex].compilerPath = fullCompiler;
             }
-        } else if (compilerPath) {
-            // 다른 툴체인 경로 규칙일 수도 있음
         }
 
         if (!fs.existsSync(vscodeDir)) {
@@ -170,9 +196,8 @@ export async function updateIntelliSense(): Promise<void> {
         }
 
         fs.writeFileSync(propertiesFile, JSON.stringify(configObj, null, 4), 'utf8');
-        console.log('c_cpp_properties.json generated successfully.');
-
     } catch (error) {
-        console.error('Failed to update IntelliSense:', error);
+        const msg = error instanceof Error ? error.message : String(error);
+        getOutputChannel()?.appendLine(`[Arduino Helper] IntelliSense 업데이트 실패: ${msg}`);
     }
 }

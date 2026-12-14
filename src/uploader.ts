@@ -8,7 +8,7 @@ import { runCli } from './arduino-cli';
 import { getState } from './config';
 import { compile, getOutputChannel } from './compiler';
 import { monitorTerminal, closeSerialMonitor, openSerialMonitor } from './serial-monitor';
-import * as path from 'path';
+import { getSketchPath, getBuildPath } from './utils';
 
 /**
  * 스케치를 컴파일하고 보드에 업로드합니다.
@@ -33,7 +33,7 @@ export async function upload(): Promise<void> {
             vscode.l10n.t('Select Port')
         );
         if (action === vscode.l10n.t('Select Port')) {
-            await vscode.commands.executeCommand('arduino.selectPort');
+            await vscode.commands.executeCommand('arduino.selectBoard');
         }
         return;
     }
@@ -80,12 +80,12 @@ export async function upload(): Promise<void> {
                 if (wasSerialMonitorOpen) {
                     closeSerialMonitor();
                     outputChannel.appendLine(vscode.l10n.t('Disconnected Serial Monitor for upload...'));
+                    // Windows COM 포트 핸들이 완전히 해제될 때까지 잠시 대기 (UNO/Mega avrdude Access Denied 방지)
+                    await new Promise((resolve) => setTimeout(resolve, 500));
                 }
 
                 // 업로드 후 시리얼 모니터 재연결 전, 빌드 경로 가져오기
-                const wFolders = vscode.workspace.workspaceFolders;
-                const workspacePath = wFolders && wFolders.length > 0 ? wFolders[0].uri.fsPath : sketchPath;
-                const buildPath = path.join(workspacePath, '.vscode', 'build');
+                const buildPath = getBuildPath(sketchPath);
 
                 const result = await runCli(
                     [
@@ -135,21 +135,4 @@ export async function upload(): Promise<void> {
             }
         }
     );
-}
-
-/**
- * 현재 컨텍스트에서 스케치 경로를 추론합니다.
- */
-function getSketchPath(): string | undefined {
-    const activeEditor = vscode.window.activeTextEditor;
-    if (activeEditor?.document.fileName.endsWith('.ino')) {
-        return path.dirname(activeEditor.document.fileName);
-    }
-
-    const workspaceFolders = vscode.workspace.workspaceFolders;
-    if (workspaceFolders && workspaceFolders.length > 0) {
-        return workspaceFolders[0].uri.fsPath;
-    }
-
-    return undefined;
 }

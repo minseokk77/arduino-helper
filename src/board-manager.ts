@@ -70,6 +70,11 @@ export async function getAllBoards(): Promise<BoardListAllItem[]> {
     }
 }
 
+/** 컴파일 불가능한 플레이스홀더(Family) FQBN 여부 확인 */
+export function isPlaceholderFqbn(fqbn: string | undefined): boolean {
+    return Boolean(fqbn && fqbn.endsWith(':esp32_family'));
+}
+
 /**
  * QuickPick으로 보드를 선택합니다.
  * 연결된 보드가 있으면 상단에 표시합니다.
@@ -101,6 +106,9 @@ export async function selectBoard(): Promise<void> {
             });
             for (const port of connectedBoards) {
                 for (const board of port.matching_boards!) {
+                    if (isPlaceholderFqbn(board.fqbn)) {
+                        continue; // esp32_family는 컴파일 불가 플레이스홀더이므로 목록에서 제외
+                    }
                     items.push({
                         label: `$(circuit-board) ${board.name}`,
                         description: board.fqbn,
@@ -117,6 +125,9 @@ export async function selectBoard(): Promise<void> {
                 kind: vscode.QuickPickItemKind.Separator,
             });
             for (const board of allBoards) {
+                if (isPlaceholderFqbn(board.fqbn)) {
+                    continue;
+                }
                 items.push({
                     label: `$(circuit-board) ${board.name}`,
                     description: board.fqbn,
@@ -130,35 +141,62 @@ export async function selectBoard(): Promise<void> {
 
         quickPick.onDidAccept(async () => {
             const selected = quickPick.selectedItems[0];
-            if (selected?.description) {
+            quickPick.dispose();
 
-                // 해당 보드에 맞는 포트 자동 검색
-                const matchingPortObj = connectedPorts.find(p =>
-                    p.matching_boards?.some(b => b.fqbn === selected.description)
-                );
-                const matchingPort = matchingPortObj ? matchingPortObj.port.address : undefined;
+            if (!selected?.description) {
+                return;
+            }
 
-                updateState({
-                    selectedFqbn: selected.description,
-                    selectedBoardName: selected.label.replace('$(circuit-board) ', ''),
-                    selectedPort: matchingPort
+            const boardName = selected.label.replace('$(circuit-board) ', '');
+            const fqbn = selected.description;
+
+            // 해당 보드에 맞는 포트 자동 검색 (ESP32 실제 모델 선택 시 esp32_family 포트도 자동 매칭)
+            const matchingPortObj =
+                connectedPorts.find(p =>
+                    p.matching_boards?.some(b => b.fqbn === fqbn)
+                ) ??
+                (fqbn.startsWith('esp32:esp32:')
+                    ? connectedPorts.find(p =>
+                        p.matching_boards?.some(b => isPlaceholderFqbn(b.fqbn))
+                    )
+                    : undefined);
+            let selectedPort = matchingPortObj ? matchingPortObj.port.address : undefined;
+
+            // CH340/CP2102 호환 보드(클론 UNO/Mega/ESP32 등)는 matching_boards가 비어있으므로
+            // 연결된 시리얼 포트가 있다면 사용자가 직접 선택할 수 있게 안내
+            if (!selectedPort && connectedPorts.length > 0) {
+                const portItems: vscode.QuickPickItem[] = connectedPorts.map((p) => ({
+                    label: `$(plug) ${p.port.address}`,
+                    description: p.port.protocol_label || p.port.protocol,
+                    detail: p.matching_boards?.[0]?.name ?? p.port.label,
+                }));
+                const pickedPort = await vscode.window.showQuickPick(portItems, {
+                    placeHolder: vscode.l10n.t('Select port for {0} (CH340/CP2102 compatible boards)', boardName),
                 });
-
-                // IntelliSense 업데이트 호출
-                const { updateIntelliSense } = await import('./intellisense');
-                await updateIntelliSense();
-
-                if (matchingPort) {
-                    vscode.window.showInformationMessage(
-                        vscode.l10n.t('Board & Port auto-selected: {0} ({1}) on {2}', selected.label.replace('$(circuit-board) ', ''), selected.description, matchingPort)
-                    );
-                } else {
-                    vscode.window.showInformationMessage(
-                        vscode.l10n.t('Board selected: {0} ({1}). Note: No matching port detected.', selected.label.replace('$(circuit-board) ', ''), selected.description)
-                    );
+                if (pickedPort) {
+                    selectedPort = pickedPort.label.replace('$(plug) ', '');
                 }
             }
-            quickPick.dispose();
+
+            updateState({
+                selectedFqbn: fqbn,
+                selectedBoardName: boardName,
+                selectedPort,
+            });
+
+            // IntelliSense 업데이트 호출
+            const { updateIntelliSense } = await import('./intellisense');
+            await updateIntelliSense();
+
+            if (selectedPort) {
+                vscode.window.showInformationMessage(
+                    vscode.l10n.t('Board & Port auto-selected: {0} ({1}) on {2}', boardName, fqbn, selectedPort)
+                );
+            } else {
+                vscode.window.showInformationMessage(
+                    vscode.l10n.t('Board selected: {0} ({1}). Note: No matching port detected.', boardName, fqbn)
+                );
+            }
         });
 
         quickPick.onDidHide(() => quickPick.dispose());
@@ -198,6 +236,18 @@ export async function autoDetectBoardAndPort(): Promise<void> {
         // 정확히 1개의 보드가 감지된 경우
         const port = validPorts[0];
         const board = port.matching_boards![0];
+
+        if (isPlaceholderFqbn(board.fqbn)) {
+            updateState({ selectedPort: port.port.address });
+            vscode.window.showWarningMessage(
+                vscode.l10n.t(
+                    'ESP32 Family Device detected on {0}. Please select your exact ESP32 board model (e.g., ESP32 Dev Module, ESP32S3 Dev Module).',
+                    port.port.address
+                )
+            );
+            await selectBoard();
+            return;
+        }
 
         updateState({
             selectedPort: port.port.address,

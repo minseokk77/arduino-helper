@@ -32,6 +32,14 @@ export async function generateDebugConfig(): Promise<void> {
 
     // 타겟 보드별 설정 추론 로직 (FQBN 기반 휴리스틱)
     const fqbn = state.selectedFqbn.toLowerCase();
+
+    if (fqbn.startsWith('arduino:avr:')) {
+        vscode.window.showWarningMessage(
+            vscode.l10n.t('AVR boards (UNO/Mega) do not support Cortex-Debug/OpenOCD hardware debugging natively.')
+        );
+        return;
+    }
+
     let target = 'auto';
     let svdFile = '';
 
@@ -46,6 +54,14 @@ export async function generateDebugConfig(): Promise<void> {
         target = 'nrf52';
     } else if (fqbn.includes('minima') || fqbn.includes('renesas')) {
         target = 'renesas_ra4m1';
+    } else if (fqbn.includes('esp32s3')) {
+        target = 'esp32s3';
+    } else if (fqbn.includes('esp32c3')) {
+        target = 'esp32c3';
+    } else if (fqbn.includes('esp32c6')) {
+        target = 'esp32c6';
+    } else if (fqbn.includes('esp32')) {
+        target = 'esp32';
     }
 
     // 기본 launch.json 구조

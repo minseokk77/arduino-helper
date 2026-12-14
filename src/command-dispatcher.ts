@@ -12,6 +12,7 @@ import { openManagerGUI } from './webviews/manager-gui';
 import { generateDebugConfig } from './debugger';
 import { setSketchLocation, newSketch, addSketchFile } from './sketch-manager';
 import { createClangFormat } from './formatter';
+import { updateAll } from './updater';
 
 /**
  * 모든 확장 명령어를 등록합니다.
@@ -95,6 +96,14 @@ export function registerCommands(
         {
             id: 'arduino.setSketchLocation',
             handler: setSketchLocation,
+        },
+        {
+            id: 'arduino.updateAll',
+            handler: updateAll,
+        },
+        {
+            id: 'arduino.createClangFormat',
+            handler: createClangFormat,
         }
     ];
 

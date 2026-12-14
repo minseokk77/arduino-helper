@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import { runCli } from './arduino-cli';
-import * as statusBar from './status-bar';
 
 /**
  * Update the index of available cores and libraries,

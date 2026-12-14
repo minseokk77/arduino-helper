@@ -9,6 +9,13 @@ import { runCli, runCliJson } from '../arduino-cli';
 
 let currentPanel: vscode.WebviewPanel | undefined = undefined;
 
+/** 레지스트리 조회 메모리 캐시 (TTL: 5분) */
+const REGISTRY_CACHE_TTL_MS = 5 * 60 * 1000;
+const registryCache: Record<'lib' | 'core', { items: any[]; timestamp: number } | undefined> = {
+    lib: undefined,
+    core: undefined,
+};
+
 /**
  * 매니저 GUI 웹뷰를 엽니다.
  */
@@ -44,8 +51,8 @@ export function openManagerGUI(context: vscode.ExtensionContext): void {
             switch (message.command) {
                 case 'webviewReady':
                     // 초기에 전체 데이터를 백그라운드에서 로딩
-                    handleSearch('lib', '').catch(console.error);
-                    handleSearch('core', '').catch(console.error);
+                    handleSearch('lib', '').catch(() => { });
+                    handleSearch('core', '').catch(() => { });
                     break;
                 case 'install':
                     await handleInstall(message.type, message.id);
@@ -61,7 +68,20 @@ export function openManagerGUI(context: vscode.ExtensionContext): void {
  * 검색 요청을 arduino-cli로 실행하고 결과를 웹뷰로 회신합니다.
  */
 async function handleSearch(type: 'lib' | 'core', query: string) {
-    if (!currentPanel) return;
+    if (!currentPanel) {
+        return;
+    }
+
+    // 전체 조회 시 유효한 캐시가 있으면 즉시 반환
+    const cached = !query ? registryCache[type] : undefined;
+    if (cached && Date.now() - cached.timestamp < REGISTRY_CACHE_TTL_MS) {
+        currentPanel?.webview.postMessage({
+            command: 'searchResults',
+            type: type,
+            results: cached.items
+        });
+        return;
+    }
 
     try {
         // arduino-cli lib search [query] --format json
@@ -93,14 +113,18 @@ async function handleSearch(type: 'lib' | 'core', query: string) {
             return nameA.localeCompare(nameB);
         });
 
-        currentPanel.webview.postMessage({
+        if (!query) {
+            registryCache[type] = { items, timestamp: Date.now() };
+        }
+
+        currentPanel?.webview.postMessage({
             command: 'searchResults',
             type: type,
             results: items
         });
     } catch (e) {
         vscode.window.showErrorMessage(`Search failed: ${e}`);
-        currentPanel.webview.postMessage({
+        currentPanel?.webview.postMessage({
             command: 'searchError',
             error: String(e)
         });
@@ -111,24 +135,26 @@ async function handleSearch(type: 'lib' | 'core', query: string) {
  * 설치 요청을 arduino-cli로 실행합니다.
  */
 async function handleInstall(type: 'lib' | 'core', id: string) {
-    if (!currentPanel) return;
+    if (!currentPanel) {
+        return;
+    }
 
     vscode.window.showInformationMessage(vscode.l10n.t('Installing {0}...', id));
-    currentPanel.webview.postMessage({ command: 'installStart', id });
+    currentPanel?.webview.postMessage({ command: 'installStart', id });
 
     try {
-        const result = await runCli([type, 'install', id]);
+        const result = await runCli([type, 'install', id], { timeout: 300_000 });
 
         if (result.exitCode === 0) {
             vscode.window.showInformationMessage(vscode.l10n.t('Successfully installed: {0}', id));
-            currentPanel.webview.postMessage({ command: 'installSuccess', id });
+            currentPanel?.webview.postMessage({ command: 'installSuccess', id });
         } else {
             vscode.window.showErrorMessage(vscode.l10n.t('Failed to install {0}', id));
-            currentPanel.webview.postMessage({ command: 'installError', id, error: result.stderr });
+            currentPanel?.webview.postMessage({ command: 'installError', id, error: result.stderr });
         }
     } catch (e) {
         vscode.window.showErrorMessage(vscode.l10n.t('Error installing {0}: {1}', id, String(e)));
-        currentPanel.webview.postMessage({ command: 'installError', id, error: String(e) });
+        currentPanel?.webview.postMessage({ command: 'installError', id, error: String(e) });
     }
 }
 
@@ -258,6 +284,7 @@ function getWebviewContent(): string {
         const vscode = acquireVsCodeApi();
         
         const searchInput = document.getElementById('searchInput');
+        const searchBtn = document.getElementById('searchBtn');
         const searchType = document.getElementById('searchType');
         const resultsList = document.getElementById('resultsList');
         const loader = document.getElementById('loader');
@@ -265,6 +292,23 @@ function getWebviewContent(): string {
 
         let allData = { lib: [], core: [] };
         let isLoaded = { lib: false, core: false };
+        let filterTimer = null;
+
+        function escapeHtml(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function debouncedFilter() {
+            if (filterTimer) {
+                clearTimeout(filterTimer);
+            }
+            filterTimer = setTimeout(applyLocalFilter, 150);
+        }
 
         // 로컬 자바스크립트 필터링
         function applyLocalFilter() {
@@ -299,8 +343,25 @@ function getWebviewContent(): string {
             renderResults(filtered, type);
         }
 
-        searchInput.addEventListener('input', applyLocalFilter);
+        searchInput.addEventListener('input', debouncedFilter);
+        searchBtn.addEventListener('click', applyLocalFilter);
         searchType.addEventListener('change', applyLocalFilter);
+
+        // 이벤트 위임으로 설치 버튼 클릭 처리 (카드별 리스너 중복 방지)
+        resultsList.addEventListener('click', (e) => {
+            const btn = e.target.closest('.install-btn');
+            if (!btn || btn.disabled) {
+                return;
+            }
+            const targetId = btn.getAttribute('data-id');
+            btn.disabled = true;
+            btn.innerText = 'Installing...';
+            vscode.postMessage({
+                command: 'install',
+                type: searchType.value,
+                id: targetId
+            });
+        });
 
         // VS Code Webview에서는 인라인 스크립트 실행 시점에 DOM이 이미 준비됨
         vscode.postMessage({ command: 'webviewReady' });
@@ -318,9 +379,10 @@ function getWebviewContent(): string {
             }
             statusMsg.style.display = 'none';
 
-            // DOM 과부하 방지를 위한 최대 렌더링 수치 100개
+            // DOM 과부하 방지를 위한 최대 렌더링 수치 100개 + DocumentFragment 일괄 삽입
             const MAX_RENDER = 100;
             const renderCount = Math.min(results.length, MAX_RENDER);
+            const fragment = document.createDocumentFragment();
             
             for (let i = 0; i < renderCount; i++) {
                 const item = results[i];
@@ -352,18 +414,18 @@ function getWebviewContent(): string {
                 card.innerHTML = \`
                     <div class="item-header">
                         <div>
-                            <h3 class="item-title">\${name}</h3>
-                            <span class="item-author">\${author}</span>
+                            <h3 class="item-title">\${escapeHtml(name)}</h3>
+                            <span class="item-author">\${escapeHtml(author)}</span>
                         </div>
-                        <button class="install-btn" data-id="\${id}">Install</button>
+                        <button class="install-btn" data-id="\${escapeHtml(id)}">Install</button>
                     </div>
-                    <div class="item-desc">\${desc}</div>
+                    <div class="item-desc">\${escapeHtml(desc)}</div>
                     <div class="item-footer">
-                        <span>Latest: <span class="version-badge">\${version}</span></span>
-                        <span>ID: <code>\${id}</code></span>
+                        <span>Latest: <span class="version-badge">\${escapeHtml(version)}</span></span>
+                        <span>ID: <code>\${escapeHtml(id)}</code></span>
                     </div>
                 \`;
-                resultsList.appendChild(card);
+                fragment.appendChild(card);
             }
 
             if (results.length > MAX_RENDER) {
@@ -371,23 +433,10 @@ function getWebviewContent(): string {
                 more.className = 'status-msg';
                 more.style.display = 'block';
                 more.textContent = \`Showing \${MAX_RENDER} of \${results.length} results. Keep typing to filter more.\`;
-                resultsList.appendChild(more);
+                fragment.appendChild(more);
             }
 
-            // 설치 버튼 이벤트 바인딩
-            document.querySelectorAll('.install-btn').forEach(btn => {
-                btn.addEventListener('click', (e) => {
-                    const targetId = e.target.getAttribute('data-id');
-                    e.target.disabled = true;
-                    e.target.innerText = 'Installing...';
-                    
-                    vscode.postMessage({
-                        command: 'install',
-                        type: searchType.value,
-                        id: targetId
-                    });
-                });
-            });
+            resultsList.appendChild(fragment);
         }
 
         // 확장으로부터 메시지 수신

@@ -1,0 +1,9 @@
+{
+  "name": "Arduino",
+  "scopeName": "source.arduino",
+  "patterns": [
+    {
+      "include": "source.cpp"
+    }
+  ]
+}

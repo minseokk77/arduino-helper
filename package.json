@@ -2,7 +2,7 @@
     "name": "arduino-helper",
     "displayName": "%displayName%",
     "description": "%description%",
-    "version": "0.7.5",
+    "version": "0.7.6",
     "publisher": "minseokk7",
     "repository": {
         "type": "git",
@@ -249,12 +249,14 @@
         }
     },
     "scripts": {
-        "compile": "node esbuild.js",
-        "watch": "node esbuild.js --watch",
-        "package": "npx @vscode/vsce package --no-dependencies",
+        "compile": "bun esbuild.js",
+        "watch": "bun esbuild.js --watch",
+        "package": "bunx @vscode/vsce package --no-dependencies",
         "lint": "eslint \"src/**/*.ts\"",
-        "build:strict": "tsc --noEmit && node esbuild.js",
-        "vscode:prepublish": "npm run build:strict"
+        "build:strict": "tsc --noEmit && bun esbuild.js",
+        "synapse:check": "synapse check --compact",
+        "synapse:build": "synapse build --compact",
+        "vscode:prepublish": "bun run build:strict"
     },
     "devDependencies": {
         "@eslint/js": "^10.0.1",

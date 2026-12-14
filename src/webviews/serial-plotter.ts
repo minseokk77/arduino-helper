@@ -35,7 +35,7 @@ export function openSerialPlotter(context: vscode.ExtensionContext): void {
     currentPanel.webview.onDidReceiveMessage(
         async (message) => {
             switch (message.command) {
-                case 'exportCsv':
+                case 'exportCsv': {
                     const uri = await vscode.window.showSaveDialog({
                         saveLabel: vscode.l10n.t('Export CSV'),
                         filters: {
@@ -49,11 +49,12 @@ export function openSerialPlotter(context: vscode.ExtensionContext): void {
                         try {
                             await vscode.workspace.fs.writeFile(uri, Buffer.from(message.data, 'utf8'));
                             vscode.window.showInformationMessage(vscode.l10n.t('Plotter data exported successfully!'));
-                        } catch (e) {
+                        } catch {
                             vscode.window.showErrorMessage(vscode.l10n.t('Failed to export plotter data.'));
                         }
                     }
                     return;
+                }
             }
         },
         undefined,
@@ -112,8 +113,20 @@ function getWebviewContent(): string {
         
         // 차트 최대 표시 데이터 개수 제한
         const MAX_DATA_POINTS = 500;
+        const MAX_BUFFER_LENGTH = 65536;
         let isPaused = false;
         let dataBuffer = '';
+        let renderScheduled = false;
+
+        function scheduleRender() {
+            if (!renderScheduled) {
+                renderScheduled = true;
+                requestAnimationFrame(() => {
+                    renderScheduled = false;
+                    plotChart.update('none');
+                });
+            }
+        }
 
         // 초기 차트 설정
         const plotChart = new Chart(ctx, {
@@ -240,7 +253,7 @@ function getWebviewContent(): string {
                 }
             }
 
-            plotChart.update();
+            scheduleRender();
         }
 
         // VS Code에서 오는 메시지 리스너
@@ -249,6 +262,9 @@ function getWebviewContent(): string {
 
             if (message.type === 'serialData' && !isPaused) {
                 dataBuffer += message.text;
+                if (dataBuffer.length > MAX_BUFFER_LENGTH) {
+                    dataBuffer = dataBuffer.slice(-MAX_BUFFER_LENGTH);
+                }
                 
                 // 개행 문자를 기준으로 줄 단위 데이터 파싱
                 let newlinesPos;

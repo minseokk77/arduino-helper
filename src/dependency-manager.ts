@@ -40,14 +40,23 @@ export async function checkAndInstallDependencies() {
             return;
         }
 
-        let installedLibs: any[] = [];
+        let installedLibs: Array<{ library?: { name?: string } }> = [];
         try {
-            installedLibs = JSON.parse(result.stdout) || [];
+            const parsed = JSON.parse(result.stdout);
+            if (Array.isArray(parsed)) {
+                installedLibs = parsed;
+            } else if (parsed && Array.isArray(parsed.installed_libraries)) {
+                installedLibs = parsed.installed_libraries;
+            }
         } catch {
             return;
         }
 
-        const installedNames = new Set(installedLibs.map((lib: any) => lib.library.name));
+        const installedNames = new Set(
+            installedLibs
+                .map((lib) => lib.library?.name)
+                .filter((name): name is string => Boolean(name))
+        );
         const missingLibs = requiredLibs.filter(lib => !installedNames.has(lib));
 
         if (missingLibs.length === 0) {
@@ -89,6 +98,8 @@ export async function checkAndInstallDependencies() {
         }
 
     } catch (err) {
-        console.error('Failed to parse arduino.json or install dependencies', err);
+        const outputChannel = getOutputChannel();
+        const message = err instanceof Error ? err.message : String(err);
+        outputChannel?.appendLine(`[Arduino Helper] arduino.json 의존성 확인 실패: ${message}`);
     }
 }

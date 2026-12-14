@@ -23,3 +23,7 @@ Thumbs.db
 
 # 보안 및 환경 변수
 .env*
+
+# Synapse 캐시
+.synapse/
+*.tsbuildinfo

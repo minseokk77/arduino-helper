@@ -7,6 +7,8 @@
 import * as vscode from 'vscode';
 import { runCli } from './arduino-cli';
 import { getState } from './config';
+import { getSketchPath, getBuildPath } from './utils';
+import { isPlaceholderFqbn } from './board-manager';
 import * as path from 'path';
 
 /** 컴파일 에러를 담을 DiagnosticCollection */
@@ -41,6 +43,7 @@ export function initCompiler(context: vscode.ExtensionContext): void {
 
     outputChannel = vscode.window.createOutputChannel('Arduino');
     context.subscriptions.push(outputChannel);
+    context.subscriptions.push(onDidCompile);
 }
 
 /**
@@ -100,6 +103,17 @@ export async function compile(): Promise<boolean> {
         return false;
     }
 
+    if (isPlaceholderFqbn(state.selectedFqbn)) {
+        const action = await vscode.window.showWarningMessage(
+            vscode.l10n.t('ESP32 Family Device cannot be compiled directly. Please select your exact ESP32 board model.'),
+            vscode.l10n.t('Select Board')
+        );
+        if (action === vscode.l10n.t('Select Board')) {
+            await vscode.commands.executeCommand('arduino.selectBoard');
+        }
+        return false;
+    }
+
     // 현재 워크스페이스 또는 열린 파일의 디렉토리를 스케치 경로로 사용
     const sketchPath = getSketchPath();
     if (!sketchPath) {
@@ -129,17 +143,16 @@ export async function compile(): Promise<boolean> {
             },
             async () => {
                 // Clangd 지원 및 빠른 빌드를 위해 컴파일 결과물을 .vscode/build 에 저장합니다.
-                const wFolders = vscode.workspace.workspaceFolders;
-                const workspacePath = wFolders && wFolders.length > 0 ? wFolders[0].uri.fsPath : sketchPath;
-                const buildPath = path.join(workspacePath, '.vscode', 'build');
+                const buildPath = getBuildPath(sketchPath);
 
                 const args = ['compile', '--fqbn', state.selectedFqbn!, '--build-path', buildPath, sketchPath];
+                const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, '');
                 const result = await runCli(
                     args,
                     {
-                        timeout: 120_000,
-                        onStdout: (data) => outputChannel.append(data),
-                        onStderr: (data) => outputChannel.append(data)
+                        timeout: 300_000,
+                        onStdout: (data) => outputChannel.append(stripAnsi(data)),
+                        onStderr: (data) => outputChannel.append(stripAnsi(data))
                     }
                 );
 
@@ -171,8 +184,8 @@ export async function compile(): Promise<boolean> {
                         onDidCompile.fire(undefined);
                     }
 
-                    // 컴파일 성공 시 IntelliSense 업데이트
-                    import('./intellisense').then(m => m.updateIntelliSense().catch(() => { }));
+                    // 컴파일 성공 시 IntelliSense 업데이트 (방금 컴파일한 스케치 경로 그대로 전달)
+                    import('./intellisense').then(m => m.updateIntelliSense(sketchPath).catch(() => { }));
 
                     vscode.window.showInformationMessage(vscode.l10n.t('Arduino compile successful!'));
                 } else {
@@ -204,26 +217,6 @@ export async function compile(): Promise<boolean> {
         vscode.window.showErrorMessage(vscode.l10n.t('Compile error: {0}', message));
         return false;
     }
-}
-
-/**
- * 현재 컨텍스트에서 스케치 경로를 추론합니다.
- * @returns 스케치 디렉토리 경로 또는 undefined
- */
-function getSketchPath(): string | undefined {
-    // 현재 열린 파일이 .ino인 경우 해당 파일의 디렉토리
-    const activeEditor = vscode.window.activeTextEditor;
-    if (activeEditor?.document.fileName.endsWith('.ino')) {
-        return path.dirname(activeEditor.document.fileName);
-    }
-
-    // 워크스페이스 폴더 사용
-    const workspaceFolders = vscode.workspace.workspaceFolders;
-    if (workspaceFolders && workspaceFolders.length > 0) {
-        return workspaceFolders[0].uri.fsPath;
-    }
-
-    return undefined;
 }
 
 /**
